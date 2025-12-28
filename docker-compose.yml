@@ -1,0 +1,165 @@
+services:
+  # ============================================
+  # POSTGRESQL - Base de datos origen
+  # ============================================
+  postgres:
+    image: postgres:15-alpine
+    container_name: poc-postgres
+    environment:
+      POSTGRES_DB: pocdb
+      POSTGRES_USER: pocuser
+      POSTGRES_PASSWORD: pocpass
+    # Habilitar WAL para CDC
+    command:
+      - "postgres"
+      - "-c"
+      - "wal_level=logical"
+      - "-c"
+      - "max_replication_slots=4"
+      - "-c"
+      - "max_wal_senders=4"
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pocuser -d pocdb"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - cdc-network
+
+  # ============================================
+  # RABBITMQ - Broker de mensajes
+  # ============================================
+  rabbitmq:
+    image: rabbitmq:3.12-management-alpine
+    container_name: poc-rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: guest
+      RABBITMQ_DEFAULT_PASS: guest
+    ports:
+      - "5672:5672"    # AMQP
+      - "15672:15672"  # Management UI
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "check_running"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - cdc-network
+
+  # ============================================
+  # RABBITMQ INIT - Crea exchange y queue
+  # ============================================
+  rabbitmq-init:
+    image: curlimages/curl:latest
+    container_name: poc-rabbitmq-init
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        echo "Esperando a RabbitMQ Management API..."
+        sleep 5
+        echo "Creando exchange cdc.events..."
+        curl -u guest:guest -X PUT http://rabbitmq:15672/api/exchanges/%2F/cdc.events \
+          -H "content-type: application/json" \
+          -d '{"type":"topic","durable":true}'
+        echo ""
+        echo "Creando queue cdc.changes..."
+        curl -u guest:guest -X PUT http://rabbitmq:15672/api/queues/%2F/cdc.changes \
+          -H "content-type: application/json" \
+          -d '{"durable":true}'
+        echo ""
+        echo "Creando binding..."
+        curl -u guest:guest -X POST http://rabbitmq:15672/api/bindings/%2F/e/cdc.events/q/cdc.changes \
+          -H "content-type: application/json" \
+          -d '{"routing_key":"cdc.changes"}'
+        echo ""
+        echo "RabbitMQ configurado correctamente!"
+    networks:
+      - cdc-network
+
+  # ============================================
+  # REDIS - Cache
+  # ============================================
+  redis:
+    image: redis:7-alpine
+    container_name: poc-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - cdc-network
+
+  # ============================================
+  # DEBEZIUM SERVER - CDC Engine
+  # ============================================
+  debezium:
+    image: debezium/server:2.5
+    container_name: poc-debezium
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      rabbitmq-init:
+        condition: service_completed_successfully
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./config/debezium:/debezium/conf:ro
+      - debezium_data:/debezium/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/q/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    networks:
+      - cdc-network
+
+  # ============================================
+  # CONSUMER APP - Spring Boot (opcional, para dev local)
+  # ============================================
+  # Descomenta si quieres correr la app en Docker
+  # consumer:
+  #   build:
+  #     context: .
+  #     dockerfile: Dockerfile
+  #   container_name: poc-consumer
+  #   depends_on:
+  #     rabbitmq:
+  #       condition: service_healthy
+  #     redis:
+  #       condition: service_healthy
+  #   ports:
+  #     - "8081:8081"
+  #   environment:
+  #     - SPRING_RABBITMQ_HOST=rabbitmq
+  #     - SPRING_DATA_REDIS_HOST=redis
+  #     - SERVER_PORT=8081
+  #   networks:
+  #     - cdc-network
+
+volumes:
+  postgres_data:
+  rabbitmq_data:
+  redis_data:
+  debezium_data:
+
+networks:
+  cdc-network:
+    driver: bridge

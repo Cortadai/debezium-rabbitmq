@@ -1,0 +1,50 @@
+{
+  "users": [
+    {
+      "name": "guest",
+      "password_hash": "AB9Pj/FftvPsT/POZ8xz8KzNP17Qk+TDnFax3MKHhyOuGQhf",
+      "hashing_algorithm": "rabbit_password_hashing_sha256",
+      "tags": ["administrator"]
+    }
+  ],
+  "vhosts": [
+    { "name": "/" }
+  ],
+  "permissions": [
+    {
+      "user": "guest",
+      "vhost": "/",
+      "configure": ".*",
+      "write": ".*",
+      "read": ".*"
+    }
+  ],
+  "exchanges": [
+    {
+      "name": "cdc.events",
+      "vhost": "/",
+      "type": "topic",
+      "durable": true,
+      "auto_delete": false
+    }
+  ],
+  "queues": [
+    {
+      "name": "cdc.changes",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {}
+    }
+  ],
+  "bindings": [
+    {
+      "source": "cdc.events",
+      "vhost": "/",
+      "destination": "cdc.changes",
+      "destination_type": "queue",
+      "routing_key": "cdc.changes",
+      "arguments": {}
+    }
+  ]
+}
